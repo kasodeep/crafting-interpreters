@@ -1,79 +1,111 @@
 package lox;
 
+import java.util.List;
+
 /**
- * Evaluates Lox expressions and executes them.
+ * Tree-walking interpreter: executes statements and evaluates expressions.
  *
- * Implements the Expr.Visitor interface to evaluate different expression
- * types and return their runtime values.
+ * <p>
+ * Runtime values map onto Java as: {@code nil} to {@code null}, booleans to
+ * {@code Boolean}, numbers to {@code Double}, strings to {@code String}.
  */
-public class Interpreter implements Expr.Visitor<Object> {
+public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
+
+    /** The innermost scope currently executing. */
+    private Environment environment = new Environment();
 
     /**
-     * Evaluates an expression and prints its result.
-     * Handles runtime errors by reporting them through Lox.
+     * Executes a program, stopping at the first runtime error.
      *
-     * @param expression the expression to interpret
+     * @param statements a program that parsed without errors
      */
-    void interpret(Expr expression) {
+    void interpret(List<Stmt> statements) {
         try {
-            Object value = evaluate(expression);
-            System.out.println(stringify(value));
+            for (Stmt statement : statements) {
+                execute(statement);
+            }
         } catch (RuntimeError error) {
             Lox.runtimeError(error);
         }
     }
 
-    /**
-     * Converts a runtime value into its Lox string representation.
-     * Removes the trailing decimal part from whole numbers.
-     *
-     * @param object the value to convert
-     * @return the string representation of the value
-     */
-    private String stringify(Object object) {
-        if (object == null)
-            return "nil";
+    // ------------------------------------------------------------------
+    // Statements
+    // ------------------------------------------------------------------
 
-        if (object instanceof Double) {
-            String text = object.toString();
-            if (text.endsWith(".0")) {
-                text = text.substring(0, text.length() - 2);
-            }
-            return text;
+    @Override
+    public Void visitVarStmt(Stmt.Var stmt) {
+        Object value = null;
+        if (stmt.initializer != null) {
+            value = evaluate(stmt.initializer);
         }
 
-        return object.toString();
+        environment.define(stmt.name.lexeme, value);
+        return null;
+    }
+
+    @Override
+    public Void visitExpressionStmt(Stmt.Expression stmt) {
+        evaluate(stmt.expression);
+        return null;
+    }
+
+    @Override
+    public Void visitPrintStmt(Stmt.Print stmt) {
+        System.out.println(stringify(evaluate(stmt.expression)));
+        return null;
+    }
+
+    @Override
+    public Void visitBlockStmt(Stmt.Block stmt) {
+        executeBlock(stmt.statements, new Environment(environment));
+        return null;
     }
 
     /**
-     * Evaluates a literal expression by returning its runtime value.
-     *
-     * @param expr the literal expression
-     * @return the literal value
+     * Runs statements in the given scope, restoring the previous scope even if
+     * a runtime error unwinds the stack.
      */
+    void executeBlock(List<Stmt> statements, Environment environment) {
+        Environment previous = this.environment;
+        try {
+            this.environment = environment;
+
+            for (Stmt statement : statements) {
+                execute(statement);
+            }
+        } finally {
+            this.environment = previous;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Expressions
+    // ------------------------------------------------------------------
+
     @Override
     public Object visitLiteralExpr(Expr.Literal expr) {
         return expr.value;
     }
 
-    /**
-     * Evaluates a grouping expression by evaluating its inner expression.
-     *
-     * @param expr the grouping expression
-     * @return the evaluated value
-     */
     @Override
     public Object visitGroupingExpr(Expr.Grouping expr) {
         return evaluate(expr.expression);
     }
 
-    /**
-     * Evaluates a unary expression such as negation or logical NOT.
-     *
-     * @param expr the unary expression
-     * @return the result of the unary operation
-     * @throws RuntimeError if the operand has an invalid type
-     */
+    @Override
+    public Object visitVariableExpr(Expr.Variable expr) {
+        return environment.get(expr.name);
+    }
+
+    /** Assignment is an expression, so it yields the assigned value. */
+    @Override
+    public Object visitAssignExpr(Expr.Assign expr) {
+        Object value = evaluate(expr.value);
+        environment.assign(expr.name, value);
+        return value;
+    }
+
     @Override
     public Object visitUnaryExpr(Expr.Unary expr) {
         Object right = evaluate(expr.right);
@@ -92,14 +124,7 @@ public class Interpreter implements Expr.Visitor<Object> {
         return null;
     }
 
-    /**
-     * Evaluates a binary expression, performing arithmetic,
-     * comparison, equality, or string concatenation.
-     *
-     * @param expr the binary expression
-     * @return the result of the binary operation
-     * @throws RuntimeError if operands have invalid types
-     */
+    /** Evaluates both operands, left first, then applies the operator. */
     @Override
     public Object visitBinaryExpr(Expr.Binary expr) {
         Object left = evaluate(expr.left);
@@ -141,78 +166,73 @@ public class Interpreter implements Expr.Visitor<Object> {
                 return !isEqual(left, right);
             case EQUAL_EQUAL:
                 return isEqual(left, right);
+            default:
+                break;
         }
 
         // Unreachable.
         return null;
     }
 
-    /**
-     * Ensures that a unary operand is a number.
-     *
-     * @param operator the operator token
-     * @param operand  the operand to validate
-     * @throws RuntimeError if the operand is not a number
-     */
-    private void checkNumberOperand(Token operator, Object operand) {
-        if (operand instanceof Double)
-            return;
-        throw new RuntimeError(operator, "Operand must be a number.");
-    }
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
 
-    /**
-     * Ensures that both binary operands are numbers.
-     *
-     * @param operator the operator token
-     * @param left     the left operand
-     * @param right    the right operand
-     * @throws RuntimeError if either operand is not a number
-     */
-    private void checkNumberOperands(Token operator, Object left, Object right) {
-        if (left instanceof Double && right instanceof Double)
-            return;
-
-        throw new RuntimeError(operator, "Operands must be numbers.");
-    }
-
-    /**
-     * Determines whether a value is truthy according to Lox rules.
-     * Only false and nil are considered falsey.
-     *
-     * @param object the value to evaluate
-     * @return true if the value is truthy, false otherwise
-     */
-    private boolean isTruthy(Object object) {
-        if (object == null)
-            return false;
-        if (object instanceof Boolean)
-            return (boolean) object;
-        return true;
-    }
-
-    /**
-     * Compares two runtime values for equality.
-     *
-     * @param a the first value
-     * @param b the second value
-     * @return true if both values are equal
-     */
-    private boolean isEqual(Object a, Object b) {
-        if (a == null && b == null)
-            return true;
-        if (a == null)
-            return false;
-
-        return a.equals(b);
-    }
-
-    /**
-     * Evaluates an expression using the visitor pattern.
-     *
-     * @param expr the expression to evaluate
-     * @return the evaluated runtime value
-     */
     private Object evaluate(Expr expr) {
         return expr.accept(this);
     }
-}
+
+    private void execute(Stmt stmt) {
+        stmt.accept(this);
+    }
+
+    private void checkNumberOperand(Token operator, Object operand) {
+        if (operand instanceof Double) {
+            return;
+        }
+        throw new RuntimeError(operator, "Operand must be a number.");
+    }
+
+    private void checkNumberOperands(Token operator, Object left, Object right) {
+        if (left instanceof Double && right instanceof Double) {
+            return;
+        }
+        throw new RuntimeError(operator, "Operands must be numbers.");
+    }
+
+    /** Only {@code nil} and {@code false} are falsey. */
+    private boolean isTruthy(Object object) {
+        if (object == null) {
+            return false;
+        }
+        if (object instanceof Boolean) {
+            return (boolean) object;
+        }
+        return true;
+    }
+
+    /** Equality without type coercion; {@code nil} equals only {@code nil}. */
+    private boolean isEqual(Object a, Object b) {
+        if (a == null) {
+            return b == null;
+        }
+        return a.equals(b);
+    }
+
+    /** Formats a value for printing, dropping {@code .0} from whole numbers. */
+    private String stringify(Object object) {
+        if (object == null) {
+            return "nil";
+        }
+
+        if (object instanceof Double) {
+            String text = object.toString();
+            if (text.endsWith(".0")) {
+                text = text.substring(0, text.length() - 2);
+            }
+            return text;
+        }
+
+        return object.toString();
+    }
+}   

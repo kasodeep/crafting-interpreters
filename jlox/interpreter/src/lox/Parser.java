@@ -1,28 +1,37 @@
 package lox;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A recursive descent parser for Lox expressions.
+ * A recursive descent parser for Lox.
  *
  * <p>
- * Each method corresponds to one rule of the (unambiguous) expression grammar,
- * ordered from lowest to highest precedence:
+ * Each grammar rule maps to one method, from lowest to highest precedence:
  *
- * <pre>
- * expression  → equality ;
- * equality    → comparison ( ( "!=" | "==" ) comparison )* ;
- * comparison  → term ( ( ">" | ">=" | "<" | "<=" ) term )* ;
- * term        → factor ( ( "-" | "+" ) factor )* ;
- * factor      → unary ( ( "/" | "*" ) unary )* ;
- * unary       → ( "!" | "-" ) unary | primary ;
- * primary     → NUMBER | STRING | "true" | "false" | "nil"
- *             | "(" expression ")" ;
- * </pre>
+ * <pre>{@code
+ * program      → declaration* EOF ;
+ * declaration  → varDecl | statement ;
+ * varDecl      → "var" IDENTIFIER ( "=" expression )? ";" ;
+ * statement    → exprStmt | printStmt | block ;
+ * exprStmt     → expression ";" ;
+ * printStmt    → "print" expression ";" ;
+ * block        → "{" declaration* "}" ;
+ *
+ * expression   → assignment ;
+ * assignment   → IDENTIFIER "=" assignment | equality ;
+ * equality     → comparison ( ( "!=" | "==" ) comparison )* ;
+ * comparison   → term ( ( ">" | ">=" | "<" | "<=" ) term )* ;
+ * term         → factor ( ( "-" | "+" ) factor )* ;
+ * factor       → unary ( ( "/" | "*" ) unary )* ;
+ * unary        → ( "!" | "-" ) unary | primary ;
+ * primary      → NUMBER | STRING | "true" | "false" | "nil"
+ *              | "(" expression ")" | IDENTIFIER ;
+ * }</pre>
  *
  * <p>
- * Binary rules are left-associative (implemented with loops); the unary rule
- * is right-associative (implemented with recursion).
+ * Binary rules are left-associative (loops). Assignment and unary are
+ * right-associative (recursion).
  */
 public class Parser {
 
@@ -33,8 +42,6 @@ public class Parser {
     private int current = 0;
 
     /**
-     * Creates a parser over the given tokens.
-     *
      * @param tokens the scanned tokens, terminated by an EOF token
      */
     public Parser(List<Token> tokens) {
@@ -42,36 +49,129 @@ public class Parser {
     }
 
     /**
-     * Parses a single expression from the token stream.
+     * Parses a whole program.
      *
-     * @return the root of the syntax tree, or {@code null} if a syntax error
-     *         occurred (the error has already been reported)
+     * @return the statements in source order. A declaration that failed to parse
+     *         appears as {@code null}, so do not execute the list if an error
+     *         was reported.
      */
-    public Expr parse() {
+    public List<Stmt> parse() {
+        List<Stmt> statements = new ArrayList<>();
+        while (!isAtEnd()) {
+            statements.add(declaration());
+        }
+
+        return statements;
+    }
+
+    // ------------------------------------------------------------------
+    // Declarations
+    // ------------------------------------------------------------------
+
+    /**
+     * Parses one declaration. This is the recovery point: a syntax error unwinds
+     * to here, and parsing resumes at the next statement boundary.
+     */
+    private Stmt declaration() {
         try {
-            return expression();
+            if (match(TokenType.VAR)) {
+                return varDeclaration();
+            }
+
+            return statement();
         } catch (ParseError error) {
+            synchronize();
             return null;
         }
     }
 
+    /** Parses the rest of a variable declaration; {@code var} is consumed. */
+    private Stmt varDeclaration() {
+        Token name = consume(TokenType.IDENTIFIER, "Expect variable name.");
+
+        Expr initializer = null;
+        if (match(TokenType.EQUAL)) {
+            initializer = expression();
+        }
+
+        consume(TokenType.SEMICOLON, "Expect ';' after variable declaration.");
+        return new Stmt.Var(name, initializer);
+    }
+
     // ------------------------------------------------------------------
-    // Grammar rules (lowest to highest precedence)
+    // Statements
     // ------------------------------------------------------------------
 
-    /**
-     * {@code expression → equality ;}
-     */
+    private Stmt statement() {
+        if (match(TokenType.PRINT)) {
+            return printStatement();
+        }
+        if (match(TokenType.LEFT_BRACE)) {
+            return new Stmt.Block(block());
+        }
+
+        return expressionStatement();
+    }
+
+    private Stmt printStatement() {
+        Expr value = expression();
+        consume(TokenType.SEMICOLON, "Expect ';' after value.");
+        return new Stmt.Print(value);
+    }
+
+    private Stmt expressionStatement() {
+        Expr expr = expression();
+        consume(TokenType.SEMICOLON, "Expect ';' after expression.");
+        return new Stmt.Expression(expr);
+    }
+
+    /** Parses the body of a block; the opening brace is consumed. */
+    private List<Stmt> block() {
+        List<Stmt> statements = new ArrayList<>();
+
+        while (!check(TokenType.RIGHT_BRACE) && !isAtEnd()) {
+            statements.add(declaration());
+        }
+
+        consume(TokenType.RIGHT_BRACE, "Expect '}' after block.");
+        return statements;
+    }
+
+    // ------------------------------------------------------------------
+    // Expressions (lowest to highest precedence)
+    // ------------------------------------------------------------------
+
     private Expr expression() {
-        return equality();
+        return assignment();
     }
 
     /**
-     * {@code equality → comparison ( ( "!=" | "==" ) comparison )* ;}
+     * An assignment target denotes a storage location (l-value), not a value
+     * (r-value). Every valid target is also a valid expression, so the left side
+     * is parsed as an expression and converted if an {@code =} follows.
      *
      * <p>
-     * Left-associative: {@code a == b == c} is {@code (a == b) == c}.
+     * An invalid target is reported but not thrown: the parser is not confused
+     * about its position, so there is nothing to resynchronize.
      */
+    private Expr assignment() {
+        Expr expr = equality();
+
+        if (match(TokenType.EQUAL)) {
+            Token equals = previous();
+            Expr value = assignment();
+
+            if (expr instanceof Expr.Variable) {
+                Token name = ((Expr.Variable) expr).name;
+                return new Expr.Assign(name, value);
+            }
+
+            error(equals, "Invalid assignment target.");
+        }
+
+        return expr;
+    }
+
     private Expr equality() {
         Expr expr = comparison();
 
@@ -84,9 +184,6 @@ public class Parser {
         return expr;
     }
 
-    /**
-     * {@code comparison → term ( ( ">" | ">=" | "<" | "<=" ) term )* ;}
-     */
     private Expr comparison() {
         Expr expr = term();
 
@@ -100,9 +197,6 @@ public class Parser {
         return expr;
     }
 
-    /**
-     * {@code term → factor ( ( "-" | "+" ) factor )* ;}
-     */
     private Expr term() {
         Expr expr = factor();
 
@@ -115,9 +209,6 @@ public class Parser {
         return expr;
     }
 
-    /**
-     * {@code factor → unary ( ( "/" | "*" ) unary )* ;}
-     */
     private Expr factor() {
         Expr expr = unary();
 
@@ -130,12 +221,6 @@ public class Parser {
         return expr;
     }
 
-    /**
-     * {@code unary → ( "!" | "-" ) unary | primary ;}
-     *
-     * <p>
-     * Right-associative: {@code !!a} is {@code !(!a)}.
-     */
     private Expr unary() {
         if (match(TokenType.BANG, TokenType.MINUS)) {
             Token operator = previous();
@@ -147,11 +232,6 @@ public class Parser {
     }
 
     /**
-     * <pre>
-     * primary → NUMBER | STRING | "true" | "false" | "nil"
-     *         | "(" expression ")" ;
-     * </pre>
-     *
      * @throws ParseError if the current token cannot start an expression
      */
     private Expr primary() {
@@ -164,11 +244,12 @@ public class Parser {
         if (match(TokenType.NIL)) {
             return new Expr.Literal(null);
         }
-
         if (match(TokenType.NUMBER, TokenType.STRING)) {
             return new Expr.Literal(previous().literal);
         }
-
+        if (match(TokenType.IDENTIFIER)) {
+            return new Expr.Variable(previous());
+        }
         if (match(TokenType.LEFT_PAREN)) {
             Expr expr = expression();
             consume(TokenType.RIGHT_PAREN, "Expect ')' after expression.");
@@ -185,10 +266,7 @@ public class Parser {
     /**
      * Consumes the current token if it has the expected type.
      *
-     * @param type    the required token type
-     * @param message the error message to report if the type does not match
-     * @return the consumed token
-     * @throws ParseError if the current token is not of the expected type
+     * @throws ParseError if it does not
      */
     private Token consume(TokenType type, String message) {
         if (check(type)) {
@@ -199,15 +277,8 @@ public class Parser {
     }
 
     /**
-     * Reports a syntax error and returns an exception for the caller to throw.
-     *
-     * <p>
-     * The exception is returned rather than thrown so the caller decides
-     * whether to unwind the stack (panic mode) or keep going.
-     *
-     * @param token   the token at which the error occurred
-     * @param message a description of the error
-     * @return a new {@link ParseError}
+     * Reports a syntax error. The exception is returned, not thrown, so the
+     * caller decides whether to unwind.
      */
     private ParseError error(Token token, String message) {
         Lox.error(token, message);
@@ -215,13 +286,8 @@ public class Parser {
     }
 
     /**
-     * Recovers from a syntax error by discarding tokens until a likely
-     * statement boundary is reached ("panic mode" synchronization).
-     *
-     * <p>
-     * Stops after a semicolon, or just before a keyword that normally begins a
-     * statement. Not called yet: it becomes useful once the parser handles
-     * statements.
+     * Panic-mode recovery: discards tokens until a likely statement boundary,
+     * which is just after a semicolon or just before a statement keyword.
      */
     private void synchronize() {
         advance();
@@ -253,12 +319,7 @@ public class Parser {
     // Token helpers
     // ------------------------------------------------------------------
 
-    /**
-     * Consumes the current token if it matches any of the given types.
-     *
-     * @param types the token types to look for
-     * @return {@code true} if a token was consumed
-     */
+    /** Consumes the current token if it matches any of the given types. */
     private boolean match(TokenType... types) {
         for (TokenType type : types) {
             if (check(type)) {
@@ -270,13 +331,7 @@ public class Parser {
         return false;
     }
 
-    /**
-     * Tests the current token's type without consuming it.
-     *
-     * @param type the type to test for
-     * @return {@code true} if the current token has that type; always
-     *         {@code false} at the end of input
-     */
+    /** Tests the current token's type without consuming it. */
     private boolean check(TokenType type) {
         if (isAtEnd()) {
             return false;
@@ -284,11 +339,7 @@ public class Parser {
         return peek().type == type;
     }
 
-    /**
-     * Consumes the current token and returns it.
-     *
-     * @return the token that was just consumed
-     */
+    /** Consumes the current token, unless it is EOF, and returns it. */
     private Token advance() {
         if (!isAtEnd()) {
             current++;
@@ -296,30 +347,19 @@ public class Parser {
         return previous();
     }
 
-    /**
-     * @return {@code true} if the only token left is EOF
-     */
     private boolean isAtEnd() {
         return peek().type == TokenType.EOF;
     }
 
-    /**
-     * @return the current token, without consuming it
-     */
     private Token peek() {
         return tokens.get(current);
     }
 
-    /**
-     * @return the most recently consumed token
-     */
     private Token previous() {
         return tokens.get(current - 1);
     }
 
-    /**
-     * Marker exception used to unwind the parser after a syntax error.
-     */
+    /** Marker exception used to unwind the parser after a syntax error. */
     private static class ParseError extends RuntimeException {
     }
 }
