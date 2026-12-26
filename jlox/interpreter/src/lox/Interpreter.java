@@ -1,5 +1,6 @@
 package lox;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -11,8 +12,32 @@ import java.util.List;
  */
 public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
 
+    /** The outermost scope, which holds the native functions. */
+    final Environment globals = new Environment();
+
     /** The innermost scope currently executing. */
-    private Environment environment = new Environment();
+    private Environment environment = globals;
+
+    /** Creates an interpreter and defines the native functions. */
+    Interpreter() {
+        // Native functions are callable from Lox but implemented in Java.
+        globals.define("clock", new LoxCallable() {
+            @Override
+            public int arity() {
+                return 0;
+            }
+
+            @Override
+            public Object call(Interpreter interpreter, List<Object> arguments) {
+                return (double) System.currentTimeMillis() / 1000.0;
+            }
+
+            @Override
+            public String toString() {
+                return "<native fn>";
+            }
+        });
+    }
 
     /**
      * Executes a program, stopping at the first runtime error.
@@ -33,6 +58,7 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
     // Statements
     // ------------------------------------------------------------------
 
+    /** Defines a variable, using {@code nil} if there is no initializer. */
     @Override
     public Void visitVarStmt(Stmt.Var stmt) {
         Object value = null;
@@ -44,18 +70,39 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
         return null;
     }
 
+    /** Binds the name to a function that closes over the current scope. */
+    @Override
+    public Void visitFunctionStmt(Stmt.Function stmt) {
+        LoxFunction function = new LoxFunction(stmt, environment);
+        environment.define(stmt.name.lexeme, function);
+        return null;
+    }
+
+    /** Evaluates the expression and discards the result. */
     @Override
     public Void visitExpressionStmt(Stmt.Expression stmt) {
         evaluate(stmt.expression);
         return null;
     }
 
+    /** Evaluates the expression and prints it. */
     @Override
     public Void visitPrintStmt(Stmt.Print stmt) {
         System.out.println(stringify(evaluate(stmt.expression)));
         return null;
     }
 
+    /** Throws {@link Return} to unwind to the enclosing function call. */
+    @Override
+    public Void visitReturnStmt(Stmt.Return stmt) {
+        Object value = null;
+        if (stmt.value != null)
+            value = evaluate(stmt.value);
+
+        throw new Return(value);
+    }
+
+    /** Executes the branch selected by the condition. */
     @Override
     public Void visitIfStmt(Stmt.If stmt) {
         if (isTruthy(evaluate(stmt.condition))) {
@@ -66,6 +113,7 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
         return null;
     }
 
+    /** Executes the body while the condition is truthy. */
     @Override
     public Void visitWhileStmt(Stmt.While stmt) {
         while (isTruthy(evaluate(stmt.condition))) {
@@ -74,6 +122,7 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
         return null;
     }
 
+    /** Executes the block in a new nested scope. */
     @Override
     public Void visitBlockStmt(Stmt.Block stmt) {
         executeBlock(stmt.statements, new Environment(environment));
@@ -101,16 +150,19 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
     // Expressions
     // ------------------------------------------------------------------
 
+    /** Returns the literal value. */
     @Override
     public Object visitLiteralExpr(Expr.Literal expr) {
         return expr.value;
     }
 
+    /** Evaluates the parenthesised expression. */
     @Override
     public Object visitGroupingExpr(Expr.Grouping expr) {
         return evaluate(expr.expression);
     }
 
+    /** Looks up the variable, starting in the current scope. */
     @Override
     public Object visitVariableExpr(Expr.Variable expr) {
         return environment.get(expr.name);
@@ -124,6 +176,7 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
         return value;
     }
 
+    /** Applies {@code !} or unary {@code -}. */
     @Override
     public Object visitUnaryExpr(Expr.Unary expr) {
         Object right = evaluate(expr.right);
@@ -142,6 +195,7 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
         return null;
     }
 
+    /** Short-circuits {@code and} / {@code or}, returning an operand value. */
     @Override
     public Object visitLogicalExpr(Expr.Logical expr) {
         Object left = evaluate(expr.left);
@@ -155,6 +209,31 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
         }
 
         return evaluate(expr.right);
+    }
+
+    /** Evaluates the callee and arguments, checks them, then makes the call. */
+    @Override
+    public Object visitCallExpr(Expr.Call expr) {
+        Object callee = evaluate(expr.callee);
+
+        List<Object> arguments = new ArrayList<>();
+        for (Expr argument : expr.arguments) {
+            arguments.add(evaluate(argument));
+        }
+
+        if (!(callee instanceof LoxCallable)) {
+            throw new RuntimeError(expr.paren, "Can only call functions and classes.");
+        }
+
+        LoxCallable function = (LoxCallable) callee;
+
+        if (arguments.size() != function.arity()) {
+            throw new RuntimeError(expr.paren, "Expected " +
+                    function.arity() + " arguments but got " +
+                    arguments.size() + ".");
+        }
+
+        return function.call(this, arguments);
     }
 
     /** Evaluates both operands, left first, then applies the operator. */
@@ -215,14 +294,17 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
     // Helpers
     // ------------------------------------------------------------------
 
+    /** Evaluates an expression to a runtime value. */
     private Object evaluate(Expr expr) {
         return expr.accept(this);
     }
 
+    /** Executes a single statement. */
     private void execute(Stmt stmt) {
         stmt.accept(this);
     }
 
+    /** Throws a runtime error unless the operand is a number. */
     private void checkNumberOperand(Token operator, Object operand) {
         if (operand instanceof Double) {
             return;
@@ -230,6 +312,7 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
         throw new RuntimeError(operator, "Operand must be a number.");
     }
 
+    /** Throws a runtime error unless both operands are numbers. */
     private void checkNumberOperands(Token operator, Object left, Object right) {
         if (left instanceof Double && right instanceof Double) {
             return;

@@ -3,14 +3,24 @@ package lox;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Draws each statement of a program as a tree. */
+/**
+ * Draws each statement of a program as a tree, for debugging the parser.
+ *
+ * <p>
+ * The tree reflects what the parser produced, so a {@code for} loop appears as
+ * its desugared {@code while} form.
+ */
 public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<AstPrinter.Node> {
 
     /** A drawable node: a label and its children, left to right. */
     record Node(String label, List<Node> children) {
     }
 
-    /** Prints the statements in execution order. */
+    /**
+     * Prints one tree per top-level statement, in source order.
+     *
+     * @param statements the parsed program
+     */
     void print(List<Stmt> statements) {
         for (int i = 0; i < statements.size(); i++) {
             Node root = build(statements.get(i));
@@ -19,6 +29,7 @@ public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<A
         }
     }
 
+    /** Recursively prints the children of a node, indented by {@code prefix}. */
     private void draw(Node node, String prefix) {
         for (int i = 0; i < node.children().size(); i++) {
             boolean last = i == node.children().size() - 1;
@@ -28,25 +39,49 @@ public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<A
         }
     }
 
+    /** Converts a statement to a drawable node. */
     private Node build(Stmt stmt) {
         // parse() leaves null where a declaration failed.
         return stmt == null ? node("<syntax error>") : stmt.accept(this);
     }
 
+    /** Converts an expression to a drawable node. */
     private Node build(Expr expr) {
         return expr.accept(this);
     }
 
+    /** Creates a node with a fixed set of children. */
     private static Node node(String label, Node... children) {
         return new Node(label, List.of(children));
     }
 
+    /** Creates a node whose children are a list of statements. */
+    private Node statementsNode(String label, List<Stmt> statements) {
+        List<Node> children = new ArrayList<>();
+        for (Stmt inner : statements) {
+            children.add(build(inner));
+        }
+        return new Node(label, children);
+    }
+
+    // ------------------------------------------------------------------
     // Statements
+    // ------------------------------------------------------------------
 
     @Override
     public Node visitVarStmt(Stmt.Var stmt) {
         String label = "Var " + stmt.name.lexeme;
         return stmt.initializer == null ? node(label) : node(label, build(stmt.initializer));
+    }
+
+    @Override
+    public Node visitFunctionStmt(Stmt.Function stmt) {
+        List<String> params = new ArrayList<>();
+        for (Token param : stmt.params) {
+            params.add(param.lexeme);
+        }
+        String label = "Function " + stmt.name.lexeme + "(" + String.join(", ", params) + ")";
+        return statementsNode(label, stmt.body);
     }
 
     @Override
@@ -60,12 +95,13 @@ public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<A
     }
 
     @Override
+    public Node visitReturnStmt(Stmt.Return stmt) {
+        return stmt.value == null ? node("Return") : node("Return", build(stmt.value));
+    }
+
+    @Override
     public Node visitBlockStmt(Stmt.Block stmt) {
-        List<Node> children = new ArrayList<>();
-        for (Stmt inner : stmt.statements) {
-            children.add(build(inner));
-        }
-        return new Node("Block", children);
+        return statementsNode("Block", stmt.statements);
     }
 
     @Override
@@ -86,16 +122,18 @@ public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<A
                 node("Body", build(stmt.body)));
     }
 
-    @Override
-    public Node visitLogicalExpr(Expr.Logical expr) {
-        return node("Logical " + expr.operator.lexeme, build(expr.left), build(expr.right));
-    }
-
+    // ------------------------------------------------------------------
     // Expressions
+    // ------------------------------------------------------------------
 
     @Override
     public Node visitAssignExpr(Expr.Assign expr) {
         return node("Assign " + expr.name.lexeme, build(expr.value));
+    }
+
+    @Override
+    public Node visitLogicalExpr(Expr.Logical expr) {
+        return node("Logical " + expr.operator.lexeme, build(expr.left), build(expr.right));
     }
 
     @Override
@@ -106,6 +144,16 @@ public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<A
     @Override
     public Node visitUnaryExpr(Expr.Unary expr) {
         return node("Unary " + expr.operator.lexeme, build(expr.right));
+    }
+
+    @Override
+    public Node visitCallExpr(Expr.Call expr) {
+        List<Node> children = new ArrayList<>();
+        children.add(node("Callee", build(expr.callee)));
+        for (Expr argument : expr.arguments) {
+            children.add(node("Argument", build(argument)));
+        }
+        return new Node("Call", children);
     }
 
     @Override
