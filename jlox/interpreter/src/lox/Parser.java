@@ -1,6 +1,7 @@
 package lox;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -13,13 +14,20 @@ import java.util.List;
  * program      → declaration* EOF ;
  * declaration  → varDecl | statement ;
  * varDecl      → "var" IDENTIFIER ( "=" expression )? ";" ;
- * statement    → exprStmt | printStmt | block ;
+ * statement    → exprStmt | forStmt | ifStmt | printStmt | whileStmt | block ;
  * exprStmt     → expression ";" ;
+ * forStmt      → "for" "(" ( varDecl | exprStmt | ";" )
+                 expression? ";"
+                 expression? ")" statement ;
+ * ifStmt       → "if" "(" expression ")" statement ( "else" statement )? ;
  * printStmt    → "print" expression ";" ;
+ * whileStmt    → "while" "(" expression ")" statement ;
  * block        → "{" declaration* "}" ;
  *
  * expression   → assignment ;
- * assignment   → IDENTIFIER "=" assignment | equality ;
+ * assignment   → IDENTIFIER "=" assignment | logic_or ;
+ * logic_or     → logic_and ( "or" logic_and )* ;
+ * logic_and    → equality ( "and" equality )* ;
  * equality     → comparison ( ( "!=" | "==" ) comparison )* ;
  * comparison   → term ( ( ">" | ">=" | "<" | "<=" ) term )* ;
  * term         → factor ( ( "-" | "+" ) factor )* ;
@@ -106,6 +114,15 @@ public class Parser {
         if (match(TokenType.PRINT)) {
             return printStatement();
         }
+        if (match(TokenType.IF)) {
+            return ifStatement();
+        }
+        if (match(TokenType.FOR)) {
+            return forStatement();
+        }
+        if (match(TokenType.WHILE)) {
+            return whileStatement();
+        }
         if (match(TokenType.LEFT_BRACE)) {
             return new Stmt.Block(block());
         }
@@ -117,6 +134,77 @@ public class Parser {
         Expr value = expression();
         consume(TokenType.SEMICOLON, "Expect ';' after value.");
         return new Stmt.Print(value);
+    }
+
+    /**
+     * Since ifStatement() eagerly looks for an else before returning, the innermost
+     * call to a nested series will claim the else clause for itself before
+     * returning to the outer if statements.
+     */
+    private Stmt ifStatement() {
+        consume(TokenType.LEFT_PAREN, "Expect '(' after 'if'.");
+        Expr condition = expression();
+        consume(TokenType.RIGHT_PAREN, "Expect ')' after if condition.");
+
+        Stmt thenBranch = statement();
+        Stmt elseBranch = null;
+        if (match(TokenType.ELSE)) {
+            elseBranch = statement();
+        }
+
+        return new Stmt.If(condition, thenBranch, elseBranch);
+    }
+
+    private Stmt whileStatement() {
+        consume(TokenType.LEFT_PAREN, "Expect '(' after 'while'.");
+        Expr condition = expression();
+        consume(TokenType.RIGHT_PAREN, "Expect ')' after condition.");
+        Stmt body = statement();
+
+        return new Stmt.While(condition, body);
+    }
+
+    private Stmt forStatement() {
+        consume(TokenType.LEFT_PAREN, "Expect '(' after 'for'.");
+
+        Stmt initializer;
+        if (match(TokenType.SEMICOLON)) {
+            initializer = null;
+        } else if (match(TokenType.VAR)) {
+            initializer = varDeclaration();
+        } else {
+            initializer = expressionStatement();
+        }
+
+        Expr condition = null;
+        if (!check(TokenType.SEMICOLON)) {
+            condition = expression();
+        }
+        consume(TokenType.SEMICOLON, "Expect ';' after loop condition.");
+
+        Expr increment = null;
+        if (!check(TokenType.RIGHT_PAREN)) {
+            increment = expression();
+        }
+        consume(TokenType.RIGHT_PAREN, "Expect ')' after for clauses.");
+
+        Stmt body = statement();
+
+        // We are doing syntactic desugaring, cause for loops can be replaced by
+        // equivalent while loops.
+        if (increment != null) {
+            body = new Stmt.Block(Arrays.asList(body, new Stmt.Expression(increment)));
+        }
+
+        if (condition == null)
+            condition = new Expr.Literal(true);
+        body = new Stmt.While(condition, body);
+
+        if (initializer != null) {
+            body = new Stmt.Block(Arrays.asList(initializer, body));
+        }
+
+        return body;
     }
 
     private Stmt expressionStatement() {
@@ -155,7 +243,7 @@ public class Parser {
      * about its position, so there is nothing to resynchronize.
      */
     private Expr assignment() {
-        Expr expr = equality();
+        Expr expr = or();
 
         if (match(TokenType.EQUAL)) {
             Token equals = previous();
@@ -167,6 +255,30 @@ public class Parser {
             }
 
             error(equals, "Invalid assignment target.");
+        }
+
+        return expr;
+    }
+
+    private Expr or() {
+        Expr expr = and();
+
+        while (match(TokenType.OR)) {
+            Token operator = previous();
+            Expr right = and();
+            expr = new Expr.Logical(expr, operator, right);
+        }
+
+        return expr;
+    }
+
+    private Expr and() {
+        Expr expr = equality();
+
+        while (match(TokenType.AND)) {
+            Token operator = previous();
+            Expr right = equality();
+            expr = new Expr.Logical(expr, operator, right);
         }
 
         return expr;

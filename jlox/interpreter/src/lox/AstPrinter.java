@@ -68,6 +68,29 @@ public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<A
         return new Node("Block", children);
     }
 
+    @Override
+    public Node visitIfStmt(Stmt.If stmt) {
+        List<Node> children = new ArrayList<>();
+        children.add(node("Condition", build(stmt.condition)));
+        children.add(node("Then", build(stmt.thenBranch)));
+        if (stmt.elseBranch != null) {
+            children.add(node("Else", build(stmt.elseBranch)));
+        }
+        return new Node("If", children);
+    }
+
+    @Override
+    public Node visitWhileStmt(Stmt.While stmt) {
+        return node("While",
+                node("Condition", build(stmt.condition)),
+                node("Body", build(stmt.body)));
+    }
+
+    @Override
+    public Node visitLogicalExpr(Expr.Logical expr) {
+        return node("Logical " + expr.operator.lexeme, build(expr.left), build(expr.right));
+    }
+
     // Expressions
 
     @Override
