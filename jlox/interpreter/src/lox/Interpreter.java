@@ -1,7 +1,9 @@
 package lox;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Tree-walking interpreter: executes statements and evaluates expressions.
@@ -17,6 +19,12 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
 
     /** The innermost scope currently executing. */
     private Environment environment = globals;
+
+    /**
+     * Filled by {@link Resolver}: for each local variable or assignment
+     * expression, how many scopes to hop outwards. Globals have no entry.
+     */
+    private final Map<Expr, Integer> locals = new HashMap<>();
 
     /** Creates an interpreter and defines the native functions. */
     Interpreter() {
@@ -162,17 +170,37 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
         return evaluate(expr.expression);
     }
 
-    /** Looks up the variable, starting in the current scope. */
+    /** Reads the variable from the scope chosen by the resolver. */
     @Override
     public Object visitVariableExpr(Expr.Variable expr) {
-        return environment.get(expr.name);
+        return lookUpVariable(expr.name, expr);
     }
 
-    /** Assignment is an expression, so it yields the assigned value. */
+    /** Uses the resolved distance, or looks in globals if there is none. */
+    private Object lookUpVariable(Token name, Expr expr) {
+        Integer distance = locals.get(expr);
+        if (distance != null) {
+            return environment.getAt(distance, name.lexeme);
+        } else {
+            return globals.get(name);
+        }
+    }
+
+    /**
+     * Writes to the scope chosen by the resolver. Assignment is an expression,
+     * so it yields the assigned value.
+     */
     @Override
     public Object visitAssignExpr(Expr.Assign expr) {
         Object value = evaluate(expr.value);
-        environment.assign(expr.name, value);
+
+        Integer distance = locals.get(expr);
+        if (distance != null) {
+            environment.assignAt(distance, expr.name, value);
+        } else {
+            globals.assign(expr.name, value);
+        }
+
         return value;
     }
 
@@ -302,6 +330,11 @@ public class Interpreter implements Expr.Visitor<Object>, Stmt.Visitor<Void> {
     /** Executes a single statement. */
     private void execute(Stmt stmt) {
         stmt.accept(this);
+    }
+
+    /** Called by {@link Resolver} to record where a local name lives. */
+    void resolve(Expr expr, int depth) {
+        locals.put(expr, depth);
     }
 
     /** Throws a runtime error unless the operand is a number. */

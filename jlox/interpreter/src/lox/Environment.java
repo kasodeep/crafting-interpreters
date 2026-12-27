@@ -8,8 +8,10 @@ import java.util.Map;
  *
  * <p>
  * Scopes form a chain through {@link #enclosing}, ending at the global scope.
- * Lookup and assignment search from the innermost scope outwards, which gives
- * shadowing. Definition only ever touches the current scope.
+ * {@link #get} and {@link #assign} search outwards by name, and are used for
+ * globals. {@link #getAt} and {@link #assignAt} jump straight to the scope that
+ * {@link Resolver} picked, and are used for locals. Definition only ever
+ * touches the current scope.
  */
 public class Environment {
 
@@ -28,10 +30,42 @@ public class Environment {
         this.enclosing = enclosing;
     }
 
+    // ------------------------------------------------------------------
+    // Definition
+    // ------------------------------------------------------------------
+
     /** Binds a name in this scope. Redefining an existing name is allowed. */
     void define(String name, Object value) {
         values.put(name, value);
     }
+
+    // ------------------------------------------------------------------
+    // Resolved access (locals)
+    // ------------------------------------------------------------------
+
+    /** Returns the scope {@code distance} links outwards; 0 is this one. */
+    Environment ancestor(int distance) {
+        Environment environment = this;
+        for (int i = 0; i < distance; i++) {
+            environment = environment.enclosing;
+        }
+
+        return environment;
+    }
+
+    /** Reads a name from the scope {@code distance} links outwards. */
+    Object getAt(int distance, String name) {
+        return ancestor(distance).values.get(name);
+    }
+
+    /** Writes a name in the scope {@code distance} links outwards. */
+    void assignAt(int distance, Token name, Object value) {
+        ancestor(distance).values.put(name.lexeme, value);
+    }
+
+    // ------------------------------------------------------------------
+    // Access by name (globals)
+    // ------------------------------------------------------------------
 
     /**
      * Returns the value of the nearest binding. A stored {@code null} is Lox
