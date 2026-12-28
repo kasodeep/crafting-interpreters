@@ -1,0 +1,8 @@
+
+  class Counter {
+    init(start) { this.count = start; }
+    bump()      { this.count = this.count + 1; }
+  }
+  var c = Counter(5);
+  c.bump();
+  print c.count;

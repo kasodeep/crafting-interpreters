@@ -44,7 +44,10 @@ import java.util.Stack;
  * <li>A function declaration introduces a new scope for its parameters and
  * body.</li>
  * <li>A variable declaration adds a name to the current scope.</li>
- * <li>Variable and assignment expressions have their names resolved.</li>
+ * <li>A class declaration adds its name to the current scope, and wraps its
+ * methods in a scope that holds {@code this}.</li>
+ * <li>Variable, assignment and {@code this} expressions have their names
+ * resolved.</li>
  * </ul>
  *
  * <p>
@@ -60,7 +63,15 @@ public class Resolver implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
     /** What kind of body is being resolved, used to reject stray returns. */
     private enum FunctionType {
         NONE,
-        FUNCTION
+        FUNCTION,
+        METHOD,
+        INITIALIZER
+    }
+
+    /** Whether we are inside a class, used to reject stray {@code this}. */
+    private enum ClassType {
+        NONE,
+        CLASS
     }
 
     /** What the resolver knows about one local name. */
@@ -80,6 +91,8 @@ public class Resolver implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
     private final Stack<Map<String, Variable>> scopes = new Stack<>();
 
     private FunctionType currentFunction = FunctionType.NONE;
+
+    private ClassType currentClass = ClassType.NONE;
 
     Resolver(Interpreter interpreter) {
         this.interpreter = interpreter;
@@ -171,6 +184,40 @@ public class Resolver implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
         return null;
     }
 
+    /**
+     * Defines the class name, then resolves each method inside a scope that holds
+     * {@code this}. That scope mirrors the environment created by
+     * {@code LoxFunction.bind} at runtime.
+     */
+    @Override
+    public Void visitClassStmt(Stmt.Class stmt) {
+        ClassType enclosingClass = currentClass;
+        currentClass = ClassType.CLASS;
+        declare(stmt.name);
+        define(stmt.name);
+
+        beginScope();
+        // "this" is implicit, so mark it ready and used: it must never be
+        // reported as an unused variable.
+        Variable thisVariable = new Variable(stmt.name);
+        thisVariable.defined = true;
+        thisVariable.used = true;
+        scopes.peek().put("this", thisVariable);
+
+        for (Stmt.Function method : stmt.methods) {
+            FunctionType declaration = FunctionType.METHOD;
+            if (method.name.lexeme.equals("init")) {
+                declaration = FunctionType.INITIALIZER;
+            }
+
+            resolveFunction(method, declaration);
+        }
+
+        endScope();
+        currentClass = enclosingClass;
+        return null;
+    }
+
     // ------------------------------------------------------------------
     // Other statements: visit every child
     // ------------------------------------------------------------------
@@ -197,7 +244,11 @@ public class Resolver implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
         return null;
     }
 
-    /** Also reports a {@code return} outside any function. */
+    /**
+     * Also reports a {@code return} outside any function, and a {@code return}
+     * with a value inside an initializer. A bare {@code return;} is allowed
+     * there.
+     */
     @Override
     public Void visitReturnStmt(Stmt.Return stmt) {
         if (currentFunction == FunctionType.NONE) {
@@ -205,6 +256,10 @@ public class Resolver implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
         }
 
         if (stmt.value != null) {
+            if (currentFunction == FunctionType.INITIALIZER) {
+                Lox.error(stmt.keyword,
+                        "Can't return a value from an initializer.");
+            }
             resolve(stmt.value);
         }
 
@@ -238,6 +293,34 @@ public class Resolver implements Expr.Visitor<Void>, Stmt.Visitor<Void> {
             resolve(argument);
         }
 
+        return null;
+    }
+
+    /** Only the object is resolved; properties are looked up at runtime. */
+    @Override
+    public Void visitGetExpr(Expr.Get expr) {
+        resolve(expr.object);
+        return null;
+    }
+
+    /** Resolves the value and the object, but not the property name. */
+    @Override
+    public Void visitSetExpr(Expr.Set expr) {
+        resolve(expr.value);
+        resolve(expr.object);
+        return null;
+    }
+
+    /** Resolves {@code this} like any other local variable. */
+    @Override
+    public Void visitThisExpr(Expr.This expr) {
+        if (currentClass == ClassType.NONE) {
+            Lox.error(expr.keyword,
+                    "Can't use 'this' outside of a class.");
+            return null;
+        }
+
+        resolveLocal(expr, expr.keyword, true);
         return null;
     }
 

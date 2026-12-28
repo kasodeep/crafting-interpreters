@@ -74,6 +74,16 @@ public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<A
         return stmt.initializer == null ? node(label) : node(label, build(stmt.initializer));
     }
 
+    /** A class node has one Function child per method. */
+    @Override
+    public Node visitClassStmt(Stmt.Class stmt) {
+        List<Node> methods = new ArrayList<>();
+        for (Stmt.Function method : stmt.methods) {
+            methods.add(build(method));
+        }
+        return new Node("Class " + stmt.name.lexeme, methods);
+    }
+
     @Override
     public Node visitFunctionStmt(Stmt.Function stmt) {
         List<String> params = new ArrayList<>();
@@ -154,6 +164,25 @@ public class AstPrinter implements Expr.Visitor<AstPrinter.Node>, Stmt.Visitor<A
             children.add(node("Argument", build(argument)));
         }
         return new Node("Call", children);
+    }
+
+    /** Property read: the object is a child, the name is part of the label. */
+    @Override
+    public Node visitGetExpr(Expr.Get expr) {
+        return node("Get " + expr.name.lexeme, build(expr.object));
+    }
+
+    /** Property write: children are the target object, then the value. */
+    @Override
+    public Node visitSetExpr(Expr.Set expr) {
+        return node("Set " + expr.name.lexeme,
+                node("Object", build(expr.object)),
+                node("Value", build(expr.value)));
+    }
+
+    @Override
+    public Node visitThisExpr(Expr.This expr) {
+        return node("This");
     }
 
     @Override

@@ -30,6 +30,9 @@ public class GenerateAst {
                 "Logical  : Expr left, Token operator, Expr right",
                 "Call     : Expr callee, Token paren, List<Expr> arguments",
                 "Unary    : Token operator, Expr right",
+                "Get      : Expr object, Token name",
+                "This     : Token keyword",
+                "Set      : Expr object, Token name, Expr value",
                 "Variable : Token name"));
 
         defineAst(outputDir, "Stmt", Arrays.asList(
@@ -38,6 +41,7 @@ public class GenerateAst {
                 "Expression : Expr expression",
                 "Print      : Expr expression",
                 "Var        : Token name, Expr initializer",
+                "Class      : Token name, List<Stmt.Function> methods",
                 "Function   : Token name, List<Token> params, List<Stmt> body",
                 "Return     : Token keyword, Expr value",
                 "While      : Expr condition, Stmt body"));

@@ -12,16 +12,17 @@ import java.util.List;
  *
  * <pre>{@code
  * program      → declaration* EOF ;
- * declaration  → varDecl | funDecl | statement ;
+ * declaration  → classDecl | funDecl | varDecl | statement ;
  * varDecl      → "var" IDENTIFIER ( "=" expression )? ";" ;
+ * classDecl    → "class" IDENTIFIER "{" function* "}" ;
  * funDecl      → "fun" function ;
  * function     → IDENTIFIER "(" parameters? ")" block ;
  * parameters   → IDENTIFIER ( "," IDENTIFIER )* ;
- * statement    → exprStmt | forStmt | ifStmt | printStmt | whileStmt | returnStmt |block ;
+ * statement    → exprStmt | forStmt | ifStmt | printStmt | returnStmt | whileStmt | block ;
  * exprStmt     → expression ";" ;
  * forStmt      → "for" "(" ( varDecl | exprStmt | ";" )
-                 expression? ";"
-                 expression? ")" statement ;
+ *                expression? ";"
+ *                expression? ")" statement ;
  * ifStmt       → "if" "(" expression ")" statement ( "else" statement )? ;
  * printStmt    → "print" expression ";" ;
  * whileStmt    → "while" "(" expression ")" statement ;
@@ -29,7 +30,7 @@ import java.util.List;
  * block        → "{" declaration* "}" ;
  *
  * expression   → assignment ;
- * assignment   → IDENTIFIER "=" assignment | logic_or ;
+ * assignment   → ( call "." )? IDENTIFIER "=" assignment | logic_or ;
  * logic_or     → logic_and ( "or" logic_and )* ;
  * logic_and    → equality ( "and" equality )* ;
  * equality     → comparison ( ( "!=" | "==" ) comparison )* ;
@@ -37,15 +38,20 @@ import java.util.List;
  * term         → factor ( ( "-" | "+" ) factor )* ;
  * factor       → unary ( ( "/" | "*" ) unary )* ;
  * unary        → ( "!" | "-" ) unary | call ;
- * call         → primary ( "(" arguments? ")" )* ;
+ * call         → primary ( "(" arguments? ")" | "." IDENTIFIER )* ;
  * arguments    → expression ( "," expression )* ;
- * primary      → NUMBER | STRING | "true" | "false" | "nil"
+ * primary      → NUMBER | STRING | "true" | "false" | "nil" | "this"
  *              | "(" expression ")" | IDENTIFIER ;
  * }</pre>
  *
  * <p>
  * Binary rules are left-associative (loops). Assignment and unary are
  * right-associative (recursion).
+ *
+ * <p>
+ * Inside a class body, methods use the {@code function} rule, without the
+ * {@code fun} keyword. A "." builds an {@code Expr.Get}; if an "=" follows, the
+ * assignment rule turns that Get into an {@code Expr.Set}.
  */
 public class Parser {
 
@@ -92,6 +98,10 @@ public class Parser {
                 return varDeclaration();
             }
 
+            if (match(TokenType.CLASS)) {
+                return classDeclaration();
+            }
+
             if (match(TokenType.FUN)) {
                 return function("function");
             }
@@ -116,6 +126,29 @@ public class Parser {
         return new Stmt.Var(name, initializer);
     }
 
+    /**
+     * Parses the rest of a class declaration; {@code class} is consumed. The body
+     * holds only methods, since fields are created by assigning to them.
+     */
+    private Stmt classDeclaration() {
+        Token name = consume(TokenType.IDENTIFIER, "Expect class name.");
+        consume(TokenType.LEFT_BRACE, "Expect '{' before class body.");
+
+        List<Stmt.Function> methods = new ArrayList<>();
+        while (!check(TokenType.RIGHT_BRACE) && !isAtEnd()) {
+            methods.add(function("method"));
+        }
+
+        consume(TokenType.RIGHT_BRACE, "Expect '}' after class body.");
+
+        return new Stmt.Class(name, methods);
+    }
+
+    /**
+     * Parses a name, parameter list and body. Shared by functions and methods.
+     *
+     * @param kind "function" or "method", used in error messages
+     */
     private Stmt.Function function(String kind) {
         Token name = consume(TokenType.IDENTIFIER, "Expect " + kind + " name.");
         consume(TokenType.LEFT_PAREN, "Expect '(' after " + kind + " name.");
@@ -298,6 +331,9 @@ public class Parser {
             if (expr instanceof Expr.Variable) {
                 Token name = ((Expr.Variable) expr).name;
                 return new Expr.Assign(name, value);
+            } else if (expr instanceof Expr.Get) {
+                Expr.Get get = (Expr.Get) expr;
+                return new Expr.Set(get.object, get.name, value);
             }
 
             error(equals, "Invalid assignment target.");
@@ -395,6 +431,9 @@ public class Parser {
         while (true) {
             if (match(TokenType.LEFT_PAREN)) {
                 expr = finishCall(expr);
+            } else if (match(TokenType.DOT)) {
+                Token name = consume(TokenType.IDENTIFIER, "Expect property name after '.'.");
+                expr = new Expr.Get(expr, name);
             } else {
                 break;
             }
@@ -431,6 +470,9 @@ public class Parser {
         }
         if (match(TokenType.NIL)) {
             return new Expr.Literal(null);
+        }
+        if (match(TokenType.THIS)) {
+            return new Expr.This(previous());
         }
         if (match(TokenType.NUMBER, TokenType.STRING)) {
             return new Expr.Literal(previous().literal);
